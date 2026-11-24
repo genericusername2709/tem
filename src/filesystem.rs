@@ -1,8 +1,9 @@
-use log::error;
-use notify::{Config, EventKindMask, RecommendedWatcher, Watcher};
-use std::env;
-use std::io::Result;
+use log::{error, warn};
+use notify::event::{ModifyKind, RenameMode};
+use notify::{Config, EventKind, EventKindMask, RecommendedWatcher, Watcher};
+use rand::seq::IndexedRandom;
 use std::path::PathBuf;
+use std::{cmp, env};
 use tokio::sync::mpsc::Sender;
 
 use crate::app::AppEvent;
@@ -23,6 +24,14 @@ pub enum FileSystemEvent {
     LoadFile {
         file_info: FileInfo,
     },
+    RenameFile {
+        current_file: PathBuf,
+        renamed_file: FileInfo,
+    },
+    DeleteFile {
+        path: PathBuf,
+    },
+
     HandleFileUpdate {
         event: notify::Event,
     },
@@ -30,11 +39,6 @@ pub enum FileSystemEvent {
     MoveOutOfDir,
     NextItem,
     PrevItem,
-    RenameFile {
-        current_file: PathBuf,
-        renamed_file: PathBuf,
-    },
-    DeleteFile,
     ToggleShowHiddenFiles,
 }
 
@@ -69,7 +73,7 @@ impl FileSystem {
             current_search_string: String::new(),
             current_dir_files: vec![],
             selected_dir_file: None,
-            show_hidden: true,
+            show_hidden: false,
             history: vec![],
             _file_watcher: None,
         }
@@ -112,11 +116,9 @@ impl FileSystem {
         app_event_sender: Sender<AppEvent>,
     ) {
         match event {
-            FileSystemEvent::LoadFile { file_info } => {
-                self.handle_file_system_load(file_info).await
-            }
             FileSystemEvent::HandleFileUpdate { event } => {
-                self.handle_file_system_update(event).await
+                self.handle_file_system_update(event, app_event_sender)
+                    .await
             }
             FileSystemEvent::OpenFile => self.open_file(app_event_sender).await,
 
@@ -126,35 +128,164 @@ impl FileSystem {
                 self.update_file_selection(UpdateSelectedFileAction::Next)
                     .await
             }
+
             FileSystemEvent::PrevItem => {
                 self.update_file_selection(UpdateSelectedFileAction::Prev)
                     .await
             }
 
-            FileSystemEvent::RenameFile {
-                current_file: _current_file,
-                renamed_file: _renamed_file,
-            } => todo!(),
+            FileSystemEvent::LoadFile { file_info } => {
+                self.handle_file_system_load(file_info).await
+            }
 
-            FileSystemEvent::DeleteFile => todo!(),
+            FileSystemEvent::RenameFile {
+                current_file,
+                renamed_file,
+            } => {
+                self.handle_file_system_rename(current_file, renamed_file)
+                    .await
+            }
+
+            FileSystemEvent::DeleteFile { path } => self.handle_file_system_delete(path).await,
 
             FileSystemEvent::ToggleShowHiddenFiles => self.toggle_show_hidden_files().await,
         }
     }
 
-    async fn handle_file_system_load(&mut self, file_info: &FileInfo) {
-        if file_info.path != self.current_dir
-            && file_info.path.parent().unwrap_or(&file_info.path) == &self.current_dir
-        {
-            self.current_dir_files.push(file_info.clone());
-            if self.selected_dir_file.is_none() {
-                self.selected_dir_file = Some((0, self.current_dir_files[0].path.clone()));
+    async fn handle_file_system_update(
+        &mut self,
+        event: &notify::Event,
+        app_event_sender: Sender<AppEvent>,
+    ) {
+        match event.kind {
+            EventKind::Create(_) => {
+                for path_buf in &event.paths {
+                    let _ = app_event_sender
+                        .send(AppEvent::FilesystemLoad {
+                            file_info: FileInfo {
+                                path: path_buf.clone(),
+                                is_hidden: Self::is_hidden(path_buf).await,
+                            },
+                        })
+                        .await
+                        .inspect_err(|e| {
+                            error!(
+                                "Error occurred while trying to load file {}: {}",
+                                path_buf.display(),
+                                e
+                            )
+                        });
+                }
+            }
+
+            EventKind::Remove(_) => {
+                for path_buf in &event.paths {
+                    let _ = app_event_sender
+                        .send(AppEvent::FilesystemDelete {
+                            deleted_path: path_buf.clone(),
+                        })
+                        .await
+                        .inspect_err(|e| {
+                            error!(
+                                "Error occurred while trying to load file {}: {}",
+                                path_buf.display(),
+                                e
+                            )
+                        });
+                }
+            }
+            EventKind::Modify(kind) => {
+                if let ModifyKind::Name(rename_mode) = kind {
+                    match rename_mode {
+                        RenameMode::To => {
+                            for path_buf in &event.paths {
+                                let _ = app_event_sender
+                                    .send(AppEvent::FilesystemLoad {
+                                        file_info: FileInfo {
+                                            path: path_buf.clone(),
+                                            is_hidden: Self::is_hidden(path_buf).await,
+                                        },
+                                    })
+                                    .await
+                                    .inspect_err(|e| {
+                                        error!(
+                                            "Error occurred while trying to load file {}: {}",
+                                            path_buf.display(),
+                                            e
+                                        )
+                                    });
+                            }
+                        }
+
+                        RenameMode::From => {
+                            for path_buf in &event.paths {
+                                let _ = app_event_sender
+                                    .send(AppEvent::FilesystemDelete {
+                                        deleted_path: path_buf.clone(),
+                                    })
+                                    .await
+                                    .inspect_err(|e| {
+                                        error!(
+                                            "Error occurred while trying to load file {}: {}",
+                                            path_buf.display(),
+                                            e
+                                        )
+                                    });
+                            }
+                        }
+
+                        RenameMode::Both => {
+                            if event.paths.len() != 2 {
+                                error!(
+                                    "Unexpected number of paths recieved in Rename event: {:?}",
+                                    event.paths
+                                );
+                            }
+                            let _ = app_event_sender
+                                .send(AppEvent::FilesystemDelete {
+                                    deleted_path: event.paths[0].clone(),
+                                })
+                                .await
+                                .inspect_err(|e| {
+                                    error!(
+                                        "Error occurred while trying to load file {}: {}",
+                                        event.paths[0].display(),
+                                        e
+                                    )
+                                });
+                            let _ = app_event_sender
+                                .send(AppEvent::FilesystemLoad {
+                                    file_info: FileInfo {
+                                        path: event.paths[1].clone(),
+                                        is_hidden: Self::is_hidden(&event.paths[0]).await,
+                                    },
+                                })
+                                .await
+                                .inspect_err(|e| {
+                                    error!(
+                                        "Error occurred while trying to load file {}: {}",
+                                        event.paths[1].display(),
+                                        e
+                                    )
+                                });
+                        }
+
+                        _ => {
+                            error!(
+                                "Unknown rename mode event recieved on path: {:?}, event: {:?}",
+                                event.paths, rename_mode
+                            );
+                        }
+                    }
+                }
+            }
+            kind => {
+                warn!(
+                    "Recieved file-watcher event for an unwatched event-kind: {:?}",
+                    kind
+                )
             }
         }
-    }
-
-    async fn handle_file_system_update(&mut self, event: &notify::Event) {
-        todo!()
     }
 
     async fn open_file(&mut self, app_event_sender: Sender<AppEvent>) {
@@ -253,6 +384,72 @@ impl FileSystem {
             .await;
     }
 
+    async fn handle_file_system_load(&mut self, file_info: &FileInfo) {
+        if !(file_info.path != self.current_dir
+            && file_info.path.parent().unwrap_or(&file_info.path) == &self.current_dir)
+        {
+            warn!(
+                "Recieved File load event for file not in current directory: {}",
+                file_info.path.display()
+            );
+        }
+
+        match self
+            .current_dir_files
+            .binary_search_by(|elem| elem.path.cmp(&file_info.path))
+        {
+            // File not present
+            Err(idx) => {
+                self.current_dir_files.insert(idx, file_info.clone());
+            }
+
+            // File already present, update it with latest file_info
+            Ok(idx) => {
+                self.current_dir_files[idx] = file_info.clone();
+            }
+        }
+        if self.selected_dir_file.is_none() {
+            self.update_file_selection(UpdateSelectedFileAction::FindNextEligible)
+                .await;
+        }
+    }
+
+    async fn handle_file_system_rename(
+        &mut self,
+        original_path: &PathBuf,
+        new_file_info: &FileInfo,
+    ) {
+        self.handle_file_system_delete(original_path).await;
+        self.handle_file_system_load(new_file_info).await;
+    }
+
+    async fn handle_file_system_delete(&mut self, deleted_path: &PathBuf) {
+        if !(deleted_path != &self.current_dir
+            && deleted_path.parent().unwrap_or(deleted_path) == &self.current_dir)
+        {
+            warn!(
+                "Recieved File delete event for file not in current directory: {}",
+                deleted_path.display()
+            );
+        }
+
+        match self
+            .current_dir_files
+            .binary_search_by(|elem| elem.path.cmp(deleted_path))
+        {
+            Err(_) => {
+                warn!(
+                    "Recieved delete event for file not yet loaded: {}, ignoring deletion event",
+                    deleted_path.display()
+                );
+            }
+
+            Ok(idx) => {
+                self.current_dir_files.remove(idx);
+            }
+        }
+    }
+
     fn start_file_watcher(&mut self, app_event_sender: Sender<AppEvent>) {
         self._file_watcher = None;
         if let Ok(mut watcher) = RecommendedWatcher::new(
@@ -266,7 +463,9 @@ impl FileSystem {
                     }
                 }
             },
-            Config::default().with_event_kinds(EventKindMask::CREATE | EventKindMask::REMOVE),
+            Config::default().with_event_kinds(
+                EventKindMask::CREATE | EventKindMask::REMOVE | EventKindMask::ALL_MODIFY,
+            ),
         )
         .inspect_err(|e| error!("Failed to create a new file-watcher: {}", e))
         {

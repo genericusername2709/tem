@@ -2,14 +2,9 @@ use log::error;
 use ratatui::{
     DefaultTerminal, Frame,
     layout::{Constraint, Layout, Rect},
-    style::{Color, Modifier, Style},
-    widgets::{List, ListItem, ListState},
 };
 
-use crate::{
-    cli::Cli,
-    filesystem::{self, FileSystem},
-};
+use crate::{cli::Cli, filesystem::FileSystem};
 
 mod list;
 
@@ -61,7 +56,7 @@ impl Renderer {
         let [pwd_header_area, file_list_area, search_query_area] = frame.area().layout(&layout);
 
         self.render_pwd(pwd_header_area, frame, filesystem);
-        self.render_file_list(file_list_area, frame, filesystem);
+        self.render_file_system(file_list_area, frame, filesystem);
         self.render_search_query(search_query_area, frame, filesystem);
     }
 
@@ -70,32 +65,9 @@ impl Renderer {
         frame.render_widget(current_dir, area);
     }
 
-    fn render_file_list(&self, area: Rect, frame: &mut Frame, filesystem: &FileSystem) {
-        if let Some((_, path)) = filesystem.get_selected_dir_file() {
-            let filtered_file_list = filesystem.get_file_list_for_rendering();
-            let selected_file = filesystem
-                .get_file_list_for_rendering()
-                .position(|(_, file_path)| path == file_path);
-            let file_list: Vec<ListItem> = filtered_file_list
-                .map(|(_, path)| {
-                    (
-                        path,
-                        format!("{}", path.file_name().unwrap_or_default().display()),
-                    )
-                })
-                .map(|(path, path_name)| {
-                    ListItem::new(path_name).style(Style::new().fg(if path.is_dir() {
-                        Color::Blue
-                    } else {
-                        Color::White
-                    }))
-                })
-                .collect();
-            frame.render_stateful_widget(
-                List::new(file_list).highlight_style(Modifier::REVERSED),
-                area,
-                &mut ListState::default().with_selected(selected_file),
-            );
+    fn render_file_system(&self, area: Rect, frame: &mut Frame, filesystem: &FileSystem) {
+        match self.renderer_type {
+            RendererType::List => list::render(area, frame, filesystem),
         }
     }
 

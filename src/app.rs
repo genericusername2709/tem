@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use futures::StreamExt;
 use log::error;
 use tokio::sync::{mpsc, mpsc::Sender};
@@ -10,8 +12,19 @@ use crate::renderer::Renderer;
 
 #[derive(Debug)]
 pub enum AppEvent {
-    FilesystemUpdate { filesystem_event: notify::Event },
-    FilesystemLoad { file_info: FileInfo },
+    FilesystemUpdate {
+        filesystem_event: notify::Event,
+    },
+    FilesystemLoad {
+        file_info: FileInfo,
+    },
+    FilesystemRename {
+        original_path: PathBuf,
+        new_file_info: FileInfo,
+    },
+    FilesystemDelete {
+        deleted_path: PathBuf,
+    },
     DirUpdate,
 }
 
@@ -140,6 +153,7 @@ impl App {
                 self.file_system
                     .handle_file_system_event(&FileSystemEvent::OpenFile, app_event_sender)
                     .await;
+                return true;
             }
 
             KeyCode::Left => {
@@ -170,17 +184,6 @@ impl App {
         app_event_sender: Sender<AppEvent>,
     ) -> bool {
         match app_event {
-            AppEvent::FilesystemLoad { file_info } => {
-                self.file_system
-                    .handle_file_system_event(
-                        &FileSystemEvent::LoadFile {
-                            file_info: file_info.clone(),
-                        },
-                        app_event_sender,
-                    )
-                    .await;
-                return true;
-            }
             AppEvent::FilesystemUpdate { filesystem_event } => {
                 self.file_system
                     .handle_file_system_event(
@@ -192,8 +195,50 @@ impl App {
                     .await;
                 return true;
             }
+
+            AppEvent::FilesystemLoad { file_info } => {
+                self.file_system
+                    .handle_file_system_event(
+                        &FileSystemEvent::LoadFile {
+                            file_info: file_info.clone(),
+                        },
+                        app_event_sender,
+                    )
+                    .await;
+                return true;
+            }
+
+            AppEvent::FilesystemRename {
+                original_path,
+                new_file_info,
+            } => {
+                self.file_system
+                    .handle_file_system_event(
+                        &FileSystemEvent::RenameFile {
+                            current_file: original_path.clone(),
+                            renamed_file: new_file_info.clone(),
+                        },
+                        app_event_sender,
+                    )
+                    .await;
+                return true;
+            }
+
+            AppEvent::FilesystemDelete { deleted_path } => {
+                self.file_system
+                    .handle_file_system_event(
+                        &FileSystemEvent::DeleteFile {
+                            path: deleted_path.clone(),
+                        },
+                        app_event_sender,
+                    )
+                    .await;
+                return true;
+            }
+
             AppEvent::DirUpdate => {
                 self.file_system.load_file_explorer(app_event_sender);
+                return true;
             }
         }
 
