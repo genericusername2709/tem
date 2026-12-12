@@ -22,9 +22,9 @@ mod watcher;
 
 use history::{DirHistory, HistoryDirection};
 pub use launcher::{OpenWithApp, list_apps_for_file};
-use search::SearchState;
 #[cfg(test)]
 use search::SEARCH_HISTORY_LIMIT;
+use search::SearchState;
 use watcher::{DirectoryWatcher, WatchAction};
 
 pub struct FileSystem {
@@ -428,10 +428,7 @@ impl FileSystem {
             self.history.clear_pending_selection();
         }
         let prev_idx = self.selected_dir_file.as_ref().map(|(idx, _)| *idx);
-        let prev_name = self
-            .selected_dir_file
-            .as_ref()
-            .map(|(_, f)| f.name.clone());
+        let prev_name = self.selected_dir_file.as_ref().map(|(_, f)| f.name.clone());
 
         let vis_len = self.visible_indices.len();
         if vis_len == 0 {
@@ -612,9 +609,9 @@ impl FileSystem {
             } else {
                 let selected_name = self.selected_dir_file.as_ref().map(|(_, f)| f.name.clone());
                 self.current_dir_files.remove(old_idx);
-                let new_idx = self.current_dir_files.partition_point(|elem| {
-                    cmp_entries(mode, elem, &file_info) == Ordering::Less
-                });
+                let new_idx = self
+                    .current_dir_files
+                    .partition_point(|elem| cmp_entries(mode, elem, &file_info) == Ordering::Less);
                 self.current_dir_files.insert(new_idx, file_info);
                 self.rebuild_visible_indices();
                 if let Some(name) = selected_name {
@@ -683,7 +680,11 @@ impl FileSystem {
         } else {
             // Remove existing entries replaced by `incoming`, then two-pointer merge in `mode` order
             let mut existing = std::mem::take(&mut self.current_dir_files);
-            existing.retain(|old| incoming.binary_search_by(|new| new.name.cmp(&old.name)).is_err());
+            existing.retain(|old| {
+                incoming
+                    .binary_search_by(|new| new.name.cmp(&old.name))
+                    .is_err()
+            });
             incoming.sort_unstable_by(|a, b| cmp_entries(mode, a, b));
 
             let mut merged = Vec::with_capacity(existing.len() + incoming.len());
@@ -789,7 +790,9 @@ impl FileSystem {
         original_path: &Path,
         new_name: &str,
     ) -> Result<(), String> {
-        if let Some(target_path) = ops::rename_entry(&self.current_dir, original_path, new_name).await? {
+        if let Some(target_path) =
+            ops::rename_entry(&self.current_dir, original_path, new_name).await?
+        {
             self.handle_file_system_delete(original_path);
             let info = Self::build_file_info(&target_path).await;
             let dir = self.current_dir.clone();
@@ -863,10 +866,8 @@ impl FileSystem {
             }
 
             if !cancel.load(AtomicOrdering::Relaxed) && !batch.is_empty() {
-                let _ = app_event_sender.blocking_send(AppEvent::FilesystemBatchLoad {
-                    dir,
-                    files: batch,
-                });
+                let _ = app_event_sender
+                    .blocking_send(AppEvent::FilesystemBatchLoad { dir, files: batch });
             }
         })
         .await;
@@ -1400,7 +1401,10 @@ mod tests {
         }
 
         assert_eq!(fs.search.history().len(), SEARCH_HISTORY_LIMIT);
-        assert_eq!(fs.search.history().front().map(String::as_str), Some("query_5"));
+        assert_eq!(
+            fs.search.history().front().map(String::as_str),
+            Some("query_5")
+        );
         assert_eq!(
             fs.search.history().back().map(String::as_str),
             Some(format!("query_{}", SEARCH_HISTORY_LIMIT + 4).as_str())
@@ -1658,14 +1662,21 @@ mod tests {
             fs.history.record_selection(&d, Some(&p));
         }
 
-        assert_eq!(fs.history.last_selected_by_dir().len(), CURRENT_DIR_HISTORY_LIMIT);
-        assert_eq!(fs.history.last_selected_order().len(), CURRENT_DIR_HISTORY_LIMIT);
+        assert_eq!(
+            fs.history.last_selected_by_dir().len(),
+            CURRENT_DIR_HISTORY_LIMIT
+        );
+        assert_eq!(
+            fs.history.last_selected_order().len(),
+            CURRENT_DIR_HISTORY_LIMIT
+        );
 
         for i in 0..5 {
-            assert!(!fs
-                .history
-                .last_selected_by_dir()
-                .contains_key(&PathBuf::from(format!("/tmp/dir_{i}"))));
+            assert!(
+                !fs.history
+                    .last_selected_by_dir()
+                    .contains_key(&PathBuf::from(format!("/tmp/dir_{i}")))
+            );
         }
         for i in 5..(CURRENT_DIR_HISTORY_LIMIT + 5) {
             let d = PathBuf::from(format!("/tmp/dir_{i}"));
@@ -1682,16 +1693,23 @@ mod tests {
         fs.history
             .record_selection(&existing_dir, Some(&updated_path));
 
-        assert_eq!(fs.history.last_selected_by_dir().len(), CURRENT_DIR_HISTORY_LIMIT);
-        assert_eq!(fs.history.last_selected_order().len(), CURRENT_DIR_HISTORY_LIMIT);
+        assert_eq!(
+            fs.history.last_selected_by_dir().len(),
+            CURRENT_DIR_HISTORY_LIMIT
+        );
+        assert_eq!(
+            fs.history.last_selected_order().len(),
+            CURRENT_DIR_HISTORY_LIMIT
+        );
         assert_eq!(
             fs.history.last_selected_by_dir().get(&existing_dir),
             Some(&existing_dir.join("second.txt"))
         );
-        assert!(fs
-            .history
-            .last_selected_by_dir()
-            .contains_key(&PathBuf::from("/tmp/dir_6")));
+        assert!(
+            fs.history
+                .last_selected_by_dir()
+                .contains_key(&PathBuf::from("/tmp/dir_6"))
+        );
     }
 
     #[test]
@@ -2042,9 +2060,13 @@ mod tests {
         let file_fs = FileSystem::new(&file_cli);
         assert_eq!(file_fs.get_current_dir(), &cwd);
 
-        let missing_cli = Cli::parse_from(["tem", "--path", "/definitely/nonexistent/path_xyz_987"]);
+        let missing_cli =
+            Cli::parse_from(["tem", "--path", "/definitely/nonexistent/path_xyz_987"]);
         let missing_fs = FileSystem::new(&missing_cli);
-        assert_eq!(missing_fs.get_current_dir(), &std::env::current_dir().unwrap());
+        assert_eq!(
+            missing_fs.get_current_dir(),
+            &std::env::current_dir().unwrap()
+        );
     }
 
     #[tokio::test]

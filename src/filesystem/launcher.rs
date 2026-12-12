@@ -25,9 +25,7 @@ pub struct OpenWithApp {
 
 pub fn launch_file(file_info: &FileInfo, current_dir: &Path) -> Result<(), String> {
     let path = current_dir.join(&file_info.name);
-    if cfg!(target_os = "linux")
-        && file_info.extension().is_some_and(|ext| ext == "desktop")
-    {
+    if cfg!(target_os = "linux") && file_info.extension().is_some_and(|ext| ext == "desktop") {
         let mut cmd = Command::new("gio"); // to allow running any .desktop file
         cmd.arg("launch")
             .arg(&path)
@@ -579,7 +577,10 @@ Recommended applications:
                 ("code.desktop".to_string(), false),
             ]
         );
-        assert!(parse_gio_mime_apps("No default applications for 'application/octet-stream'").is_empty());
+        assert!(
+            parse_gio_mime_apps("No default applications for 'application/octet-stream'")
+                .is_empty()
+        );
     }
 
     #[test]
@@ -595,10 +596,7 @@ Name=Neovim
 Name[fr]=Neovim FR
 Exec=nvim %F
 ";
-        assert_eq!(
-            parse_desktop_entry_name(sample).as_deref(),
-            Some("Neovim")
-        );
+        assert_eq!(parse_desktop_entry_name(sample).as_deref(), Some("Neovim"));
     }
 
     #[test]
