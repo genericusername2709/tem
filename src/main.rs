@@ -5,7 +5,7 @@ use crate::{app::App, cli::Cli};
 mod app;
 mod cli;
 mod filesystem;
-mod input;
+mod text_input;
 mod logger;
 mod renderer;
 

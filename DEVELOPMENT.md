@@ -21,9 +21,11 @@ This document describes the architecture, module responsibilities, data flow, an
 
 ```mermaid
 flowchart TD
-    Main["main.rs (CLI + Logger + App)"] --> App["app.rs (AppMode & Event Loop)"]
-    App -->|Keyboard/Resize| Input["input.rs (TextInput)"]
-    App -->|Direct commands| FS["filesystem/mod.rs (FileSystem)"]
+    Main["main.rs (CLI + Logger + App)"] --> App["app.rs (AppMode, Event Loop & AppEvent)"]
+    App -->|Raw Event| AppInput["app/input.rs (resolve_normal_key & Input Modes)"]
+    AppInput -->|Action| AppAction["app/action.rs (Action & execute_action)"]
+    AppInput -->|Line editing| TextInput["text_input.rs (TextInput)"]
+    AppAction -->|Direct commands| FS["filesystem.rs (FileSystem)"]
     App -->|Borrow state + RenderContext| Renderer["renderer.rs (Renderer / RendererView)"]
 
     FS --> Search["filesystem/search.rs (SearchState & ParsedQuery)"]
@@ -51,14 +53,18 @@ flowchart TD
     ├── main.rs                 # Entry point, CLI parsing, logger init, tokio runtime
     ├── cli.rs                  # Clap CLI flags (-p/--path, -t/--term, -v/--verbosity) & LogVerbosity
     ├── logger.rs               # File logger setup (env_logger -> state/data dir/tem/app.log)
-    ├── app.rs                  # AppMode state machine, tokio::select! loop, keybindings, AppEvent
-    ├── input.rs                # Reusable UTF-8-safe single-line TextInput with byte cursor
+    ├── app.rs                  # AppMode state machine, tokio::select! loop, AppEvent dispatch
+    ├── app/
+    │   ├── action.rs           # Action enum & single App::execute_action execution path
+    │   ├── input.rs            # Input dispatch, pure resolve_normal_key, dialogs & help lines
+    │   └── tests.rs            # Unit & integration-style tests for keybindings, actions & events
+    ├── text_input.rs           # Reusable UTF-8-safe single-line TextInput with byte cursor
     ├── renderer.rs             # Terminal lifecycle, RenderContext, bottom bar & cursor scrolling
     ├── renderer/
     │   ├── list.rs             # Viewport-windowed file list renderer & MIME/extension icons
     │   └── dialog.rs           # Reusable centered modal DialogList overlay
+    ├── filesystem.rs           # FileSystem state, SortMode, visible_indices cache, async scans
     └── filesystem/
-        ├── mod.rs              # FileSystem state, SortMode, visible_indices cache, async scans
         ├── search.rs           # SearchState, bounded history, ParsedQuery fuzzy/extension matcher
         ├── history.rs          # DirHistory (back/forward stacks, bounded last-selected memory)
         ├── ops.rs              # Validated async fs::rename, create_dir_all/create_new, delete
@@ -73,15 +79,28 @@ flowchart TD
 - **`src/main.rs`**: Parses `Cli`, initializes logging synchronously via `logger::initialize_logger`, constructs `App`, and awaits `app.run()`.
 - **`src/cli.rs`**: Defines `Cli` (`path`, `term`, `verbosity`) and `LogVerbosity` (`Off`/`o`, `Error`/`e`, `Warn`/`w`, `Info`/`i`, `Debug`/`d`).
 - **`src/logger.rs`**: Configures `env_logger` to append to `<state_or_data_dir>/tem/app.log`. Returns early without creating directories or files when `LogVerbosity::Off` is selected, and prints warnings to `stderr` instead of panicking if the log path cannot be opened.
-- **`src/input.rs`**: Defines `TextInput { buffer: String, cursor: usize }`. All cursor movement (`move_left`, `move_right`, `move_home`, `move_end`) and editing (`insert`, `backspace`, `delete`, `clear_to_start`, `delete_word_back`) operate on UTF-8 character boundaries.
+- **`src/text_input.rs`**: Defines `TextInput { buffer: String, cursor: usize }`. All cursor movement (`move_left`, `move_right`, `move_home`, `move_end`) and editing (`insert`, `backspace`, `delete`, `clear_to_start`, `delete_word_back`) operate on UTF-8 character boundaries.
+
+### `src/app/`
+
+`app` separates terminal event decoding from state mutation via an `Event -> Action -> Execute` pipeline, creating clean hook boundaries for future plugin input and filesystem load overrides:
+
 - **`src/app.rs`**:
   - Models mutually exclusive UI states via `AppMode { Normal, Input(AppInputComponent), Quit }`, preventing invalid combinations such as input mode without an active component.
   - `AppInputComponent` covers `SearchBar`, `Rename`, `CreateFile`, `OpenWithDialog`, `ConfirmDelete`, and `HelpDialog`.
-  - Guards single-letter bindings against `KeyModifiers::CONTROL | KeyModifiers::ALT`, ignores `KeyEventKind::Release`, and handles `Ctrl+c` contextually (cancels input/search in input mode, quits in normal mode).
+  - Runs the `tokio::select!` event loop (`App::run`), builds zero-copy `RenderContext<'a>` (`build_render_context`), and dispatches background events (`App::handle_app_event`, the hook point for future plugin `FilesystemBatchLoad` / `FilesystemUpdate` overrides).
+- **`src/app/input.rs`**:
+  - Dispatches raw crossterm events (`handle_input_event`), handling `KeyEventKind::Release`, contextual `Ctrl+c` (cancels input/search in input mode, quits in normal mode), and `Resize` (plus TODO hook points for mouse/focus/plugin key matching).
+  - Resolves Normal-mode keys purely via `resolve_normal_key(KeyCode, KeyModifiers) -> Option<Action>` (guarding single-letter bindings against `KeyModifiers::CONTROL | KeyModifiers::ALT`), keeping `help_dialog_lines` right alongside the keymap.
+  - Handles modal input components (`SearchBar`, `Rename`, `CreateFile`, `OpenWithDialog`, `ConfirmDelete`, `HelpDialog`) and delegates text-line editing to `handle_text_input_key`.
+- **`src/app/action.rs`**:
+  - Defines the `Action` enum for all Normal-mode commands and implements `App::execute_action`, providing a single execution path shared by built-in keybindings and future plugin triggers.
+- **`src/app/tests.rs`**:
+  - Tests `resolve_normal_key`, direct `execute_action` execution, key flows across Normal/input/dialog modes, `RenderContext` output, and `AppEvent` handling.
 
 ### `src/filesystem/`
 
-- **`src/filesystem/mod.rs`**:
+- **`src/filesystem.rs`**:
   - Owns `current_dir`, `current_dir_files: Vec<FileInfo>`, `visible_indices: Vec<usize>`, `selected_dir_file: Option<(usize, FileInfo)>`, `show_hidden`, `sort_mode: SortMode`, `SearchState`, `DirHistory`, `DirectoryWatcher`, and `scan_cancel_token: Option<Arc<AtomicBool>>`.
   - `FileInfo` stores only the entry filename (`name: OsString`) plus metadata (`is_dir`, `is_symlink`, `is_hidden`, `is_executable`, `size`, `modified`, `accessed`), avoiding repeated parent path allocations.
   - `inspect_path` performs a single `std::fs::metadata` / `symlink_metadata` pass (with `symlink_metadata` fallback so broken symlinks retain metadata and `is_symlink: true`), extracting Unix executable mode bits (`mode & 0o111`) without extra syscalls.
