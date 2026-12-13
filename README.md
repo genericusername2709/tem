@@ -9,7 +9,7 @@ A fast, keyboard-driven terminal file explorer written in Rust with `ratatui` an
 - **Directory history & selection memory**: Browser-style Back (`[`) and Forward (`]`) history plus per-directory selection restoration when navigating.
 - **Directories-first sorting**: Always groups directories first, with case-insensitive `Name`, descending `Size`, and newest-first `Modified` sort modes (`s`).
 - **Inline file operations**: Rename (`r`), create files or nested directories (`n`, trailing `/` for directories), and delete with confirmation (`d` / `Delete`).
-- **System integration**: Open files with the OS default handler (`Right` / `Enter`), launch executables and Linux `.desktop` entries, pick an application with the `gio`-powered **Open With** dialog (`o`), and open a detached terminal in the current directory (`t`).
+- **System integration**: Open files with the OS default handler (`Right` / `Enter`), launch executables and Linux `.desktop` entries, execute CLI programs in a new detached terminal (`e`), pick an application with the `gio`-powered **Open With** dialog (`o`), and open a detached terminal in the current directory (`t`).
 - **Rich bottom metadata bar**: Displays file size (or `Dir`), local last-modified time, and last-opened (`accessed`) time when idle, or active search/input prompts and status errors.
 
 ## Requirements
@@ -38,7 +38,7 @@ Or run the compiled binary directly:
 | Flag | Short | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `--path <PATH>` | `-p` | Current working directory | Directory to start `tem` in (resolved via canonicalization; if a file path is given, starts in its parent directory). |
-| `--term <TERM>` | `-t` | `$TERMINAL` / auto-detected | Terminal emulator command used when opening a new terminal window via `t`. Supports custom arguments (e.g. `"wezterm start --always-new-process"`). |
+| `--term <TERM>` | `-t` | `$TERMINAL` / auto-detected | Terminal emulator command used when opening a terminal (`t`) or executing a file in a terminal (`e`). Supports custom arguments (e.g. `"wezterm start --always-new-process"`). |
 | `--verbosity <LEVEL>` | `-v` | `warn` | Log verbosity for `app.log`: `off` (`o`), `error` (`e`), `warn` (`w`), `info` (`i`), `debug` (`d`). |
 | `--help` | `-h` | — | Print CLI help. |
 
@@ -70,6 +70,7 @@ When `--verbosity` is not `off`, logs are appended to:
 | `d` / `Delete` | Open delete confirmation dialog |
 | `o` | Open **Open With** application picker (Linux via `gio`) |
 | `t` | Open current directory in a new detached terminal window |
+| `e` | Execute selected executable file in a new detached terminal window |
 | `F5` / `R` | Reload current directory (preserving selection) |
 | `?` | Open keybindings help dialog |
 | `Esc` | Clear active search filter, or quit if no filter is active |

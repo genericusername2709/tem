@@ -81,6 +81,10 @@ fn resolve_normal_key_maps_bindings_and_ignores_modified_chars() {
         Some(Action::OpenTerminal)
     );
     assert_eq!(
+        resolve_normal_key(KeyCode::Char('e'), KeyModifiers::NONE),
+        Some(Action::ExecuteInTerminal)
+    );
+    assert_eq!(
         resolve_normal_key(KeyCode::Char('?'), KeyModifiers::SHIFT),
         Some(Action::OpenHelp)
     );
@@ -520,6 +524,63 @@ async fn key_t_surfaces_error_status_when_terminal_fails() {
     assert!(app.handle_input_event(&press(KeyCode::Char('t')), tx).await);
     assert_eq!(app.mode, AppMode::Normal);
     assert!(app.status_message.is_some());
+}
+
+#[tokio::test]
+async fn key_e_surfaces_error_for_non_executable_or_missing_terminal() {
+    let cli = Cli::parse_from(["tem", "--term", "definitely_nonexistent_terminal_xyz_12345"]);
+    let mut app = App::new(&cli);
+    let (tx, _rx) = mpsc::channel(App::MPSC_BUFFER_SIZE);
+
+    // No selection is a no-op
+    assert!(!app.handle_input_event(&press(KeyCode::Char('e')), tx.clone()).await);
+    assert!(app.status_message.is_none());
+
+    let dir = app.file_system.get_current_dir().clone();
+    app.file_system.handle_batch_load(
+        dir,
+        vec![
+            FileInfo {
+                name: OsString::from("a_notes.txt"),
+                is_dir: false,
+                is_symlink: false,
+                is_hidden: false,
+                is_executable: false,
+                size: None,
+                modified: None,
+                accessed: None,
+            },
+            FileInfo {
+                name: OsString::from("b_script.sh"),
+                is_dir: false,
+                is_symlink: false,
+                is_hidden: false,
+                is_executable: true,
+                size: None,
+                modified: None,
+                accessed: None,
+            },
+        ],
+    );
+
+    // Non-executable file surfaces validation error
+    assert!(app.handle_input_event(&press(KeyCode::Char('e')), tx.clone()).await);
+    assert_eq!(app.mode, AppMode::Normal);
+    assert!(
+        app.status_message
+            .as_deref()
+            .is_some_and(|m| m.contains("is not an executable file"))
+    );
+
+    // Move to executable file -> fails with missing terminal error
+    assert!(app.handle_input_event(&press(KeyCode::Char('j')), tx.clone()).await);
+    assert!(app.handle_input_event(&press(KeyCode::Char('e')), tx).await);
+    assert_eq!(app.mode, AppMode::Normal);
+    assert!(
+        app.status_message
+            .as_deref()
+            .is_some_and(|m| m.contains("Failed to open terminal"))
+    );
 }
 
 #[tokio::test]

@@ -29,6 +29,7 @@ pub(super) enum Action {
     OpenHelp,
     OpenTerminal,
     OpenWith,
+    ExecuteInTerminal,
 }
 
 impl App {
@@ -180,6 +181,14 @@ impl App {
                 }
                 false
             }
+
+            Action::ExecuteInTerminal => match self.file_system.execute_in_terminal() {
+                Ok(changed) => changed,
+                Err(msg) => {
+                    self.status_message = Some(msg);
+                    true
+                }
+            },
         }
     }
 }

@@ -36,6 +36,7 @@ pub(super) fn resolve_normal_key(keycode: KeyCode, modifiers: KeyModifiers) -> O
         KeyCode::Char('?') => Some(Action::OpenHelp),
         KeyCode::Char('t') => Some(Action::OpenTerminal),
         KeyCode::Char('o') => Some(Action::OpenWith),
+        KeyCode::Char('e') => Some(Action::ExecuteInTerminal),
         _ => None,
     }
 }
@@ -56,6 +57,7 @@ impl App {
             "  n / r         Create entry / Rename selected",
             "  d / Delete    Delete selected entry",
             "  o / t         Open with app / Open terminal",
+            "  e             Execute file in a terminal",
             "  F5 / R        Reload current directory",
             "  ?             Show this help",
             "  q / Esc       Clear search or quit",

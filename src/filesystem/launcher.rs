@@ -11,7 +11,7 @@ use std::process::{Command, Stdio};
 #[cfg(target_os = "linux")]
 use std::sync::{Mutex, OnceLock};
 
-use log::{error, warn};
+use log::{error, info, warn};
 
 use super::FileInfo;
 
@@ -55,9 +55,29 @@ pub fn launch_file(file_info: &FileInfo, current_dir: &Path) -> Result<(), Strin
     }
 }
 
+pub fn execute_in_terminal(
+    file_info: &FileInfo,
+    current_dir: &Path,
+    preferred_term: Option<&str>,
+) -> Result<(), String> {
+    let path = current_dir.join(&file_info.name);
+    if file_info.is_dir || !file_info.is_executable {
+        return Err(format!("{} is not an executable file", path.display()));
+    }
+    launch_terminal(current_dir, preferred_term, Some(&path))
+}
+
 pub fn open_terminal(dir: &Path, preferred_term: Option<&str>) -> Result<(), String> {
+    launch_terminal(dir, preferred_term, None)
+}
+
+fn launch_terminal(
+    dir: &Path,
+    preferred_term: Option<&str>,
+    exec_path: Option<&Path>,
+) -> Result<(), String> {
     if let Some(spec) = preferred_term.map(str::trim).filter(|s| !s.is_empty()) {
-        let Some(cmd) = build_terminal_command(spec, dir) else {
+        let Some(cmd) = build_terminal_command(spec, dir, exec_path) else {
             return Err("Invalid terminal command".to_string());
         };
         return spawn_detached(cmd).map_err(|e| {
@@ -66,6 +86,44 @@ pub fn open_terminal(dir: &Path, preferred_term: Option<&str>) -> Result<(), Str
         });
     }
 
+    let candidates: Vec<String> = get_terminals_spec_list();
+
+    for spec in &candidates {
+        let Some(cmd) = build_terminal_command(spec, dir, exec_path) else {
+            continue;
+        };
+        match spawn_detached(cmd) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                info!("Failed to launch terminal candidate '{spec}': '{e}'");
+                continue;
+            }
+            Err(e) => {
+                warn!("Failed to launch terminal candidate '{spec}': {e}");
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let mut cmd = Command::new("open");
+        cmd.arg("-a")
+            .arg("Terminal")
+            .arg(exec_path.unwrap_or(dir))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if let Err(e) = spawn_detached(cmd) {
+            warn!("Failed to launch Terminal.app via open: {e}");
+        } else {
+            return Ok(());
+        }
+    }
+
+    Err("No supported terminal emulator found (set $TERMINAL or --term)".to_string())
+}
+
+fn get_terminals_spec_list() -> Vec<String> {
     let mut candidates: Vec<String> = Vec::new();
     if let Ok(env_term) = std::env::var("TERMINAL") {
         let trimmed = env_term.trim();
@@ -102,39 +160,10 @@ pub fn open_terminal(dir: &Path, preferred_term: Option<&str>) -> Result<(), Str
         }
     }
 
-    for spec in &candidates {
-        let Some(cmd) = build_terminal_command(spec, dir) else {
-            continue;
-        };
-        match spawn_detached(cmd) {
-            Ok(()) => return Ok(()),
-            Err(e) if e.kind() == ErrorKind::NotFound => continue,
-            Err(e) => {
-                warn!("Failed to launch terminal candidate '{spec}': {e}");
-            }
-        }
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        let mut cmd = Command::new("open");
-        cmd.arg("-a")
-            .arg("Terminal")
-            .arg(dir)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        if let Err(e) = spawn_detached(cmd) {
-            warn!("Failed to launch Terminal.app via open: {e}");
-        } else {
-            return Ok(());
-        }
-    }
-
-    Err("No supported terminal emulator found (set $TERMINAL or --term)".to_string())
+    candidates
 }
 
-fn build_terminal_command(spec: &str, dir: &Path) -> Option<Command> {
+fn build_terminal_command(spec: &str, dir: &Path, exec_path: Option<&Path>) -> Option<Command> {
     let mut parts = spec.split_whitespace();
     let program = parts.next()?;
     let mut cmd = Command::new(program);
@@ -144,32 +173,60 @@ fn build_terminal_command(spec: &str, dir: &Path) -> Option<Command> {
         .current_dir(dir);
 
     let extra_args: Vec<&str> = parts.collect();
-    if !extra_args.is_empty() {
-        cmd.args(extra_args);
-        return Some(cmd);
-    }
-
     let bin_name = Path::new(program)
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or(program);
-    match bin_name {
-        "wezterm" => {
-            cmd.args(["start", "--cwd"]).arg(dir);
+
+    if !extra_args.is_empty() {
+        cmd.args(&extra_args);
+    } else {
+        match bin_name {
+            "wezterm" => {
+                cmd.args(["start", "--cwd"]).arg(dir);
+            }
+            "gnome-terminal" | "xfce4-terminal" | "tilix" | "alacritty" => {
+                cmd.arg("--working-directory").arg(dir);
+            }
+            "konsole" => {
+                cmd.arg("--workdir").arg(dir);
+            }
+            "kitty" => {
+                cmd.arg("--directory").arg(dir);
+            }
+            "wt" | "wt.exe" => {
+                cmd.arg("-d").arg(dir);
+            }
+            _ => {}
         }
-        "gnome-terminal" | "xfce4-terminal" | "tilix" | "alacritty" => {
-            cmd.arg("--working-directory").arg(dir);
+    }
+
+    if let Some(target) = exec_path {
+        if matches!(extra_args.last().copied(), Some("-e" | "-x" | "--")) {
+            cmd.arg(target);
+        } else {
+            match bin_name {
+                "wezterm" | "gnome-terminal" | "kitty" | "foot" => {
+                    cmd.arg("--").arg(target);
+                }
+                "xfce4-terminal" | "terminator" => {
+                    cmd.arg("-x").arg(target);
+                }
+                "wt" | "wt.exe" => {
+                    cmd.arg(target);
+                }
+                "cmd" | "cmd.exe" => {
+                    cmd.arg("/C").arg(target);
+                }
+                "pwsh" | "pwsh.exe" | "powershell" | "powershell.exe" => {
+                    let escaped = target.to_string_lossy().replace('\'', "''");
+                    cmd.arg("-Command").arg(format!("& '{escaped}'"));
+                }
+                _ => {
+                    cmd.arg("-e").arg(target);
+                }
+            }
         }
-        "konsole" => {
-            cmd.arg("--workdir").arg(dir);
-        }
-        "kitty" => {
-            cmd.arg("--directory").arg(dir);
-        }
-        "wt" | "wt.exe" => {
-            cmd.arg("-d").arg(dir);
-        }
-        _ => {}
     }
 
     Some(cmd)
@@ -465,10 +522,10 @@ mod tests {
     fn build_terminal_command_configures_known_and_custom_terminals() {
         let dir = Path::new("/tmp/workspace");
 
-        assert!(build_terminal_command("", dir).is_none());
-        assert!(build_terminal_command("   \t ", dir).is_none());
+        assert!(build_terminal_command("", dir, None).is_none());
+        assert!(build_terminal_command("   \t ", dir, None).is_none());
 
-        let gnome = build_terminal_command("gnome-terminal", dir).unwrap();
+        let gnome = build_terminal_command("gnome-terminal", dir, None).unwrap();
         assert_eq!(gnome.get_program(), OsStr::new("gnome-terminal"));
         assert_eq!(gnome.get_current_dir(), Some(dir));
         assert_eq!(
@@ -476,43 +533,217 @@ mod tests {
             vec![OsStr::new("--working-directory"), dir.as_os_str()]
         );
 
-        let konsole = build_terminal_command("/usr/bin/konsole", dir).unwrap();
+        let konsole = build_terminal_command("/usr/bin/konsole", dir, None).unwrap();
         assert_eq!(konsole.get_program(), OsStr::new("/usr/bin/konsole"));
         assert_eq!(
             args_vec(&konsole),
             vec![OsStr::new("--workdir"), dir.as_os_str()]
         );
 
-        let wezterm = build_terminal_command("wezterm", dir).unwrap();
+        let wezterm = build_terminal_command("wezterm", dir, None).unwrap();
         assert_eq!(
             args_vec(&wezterm),
             vec![OsStr::new("start"), OsStr::new("--cwd"), dir.as_os_str()]
         );
 
-        let kitty = build_terminal_command("kitty", dir).unwrap();
+        let kitty = build_terminal_command("kitty", dir, None).unwrap();
         assert_eq!(
             args_vec(&kitty),
             vec![OsStr::new("--directory"), dir.as_os_str()]
         );
 
-        let alacritty = build_terminal_command("alacritty", dir).unwrap();
+        let alacritty = build_terminal_command("alacritty", dir, None).unwrap();
         assert_eq!(
             args_vec(&alacritty),
             vec![OsStr::new("--working-directory"), dir.as_os_str()]
         );
 
-        let xterm = build_terminal_command("xterm", dir).unwrap();
+        let xterm = build_terminal_command("xterm", dir, None).unwrap();
         assert_eq!(xterm.get_program(), OsStr::new("xterm"));
         assert_eq!(xterm.get_current_dir(), Some(dir));
         assert!(args_vec(&xterm).is_empty());
 
-        let custom = build_terminal_command("wezterm start --always-new-process", dir).unwrap();
+        let custom =
+            build_terminal_command("wezterm start --always-new-process", dir, None).unwrap();
         assert_eq!(custom.get_program(), OsStr::new("wezterm"));
         assert_eq!(custom.get_current_dir(), Some(dir));
         assert_eq!(
             args_vec(&custom),
             vec![OsStr::new("start"), OsStr::new("--always-new-process")]
         );
+    }
+
+    #[test]
+    fn build_terminal_command_appends_exec_args_for_known_and_custom_terminals() {
+        let dir = Path::new("/tmp/workspace");
+        let exe = Path::new("/tmp/workspace/run.sh");
+
+        let wezterm = build_terminal_command("wezterm", dir, Some(exe)).unwrap();
+        assert_eq!(
+            args_vec(&wezterm),
+            vec![
+                OsStr::new("start"),
+                OsStr::new("--cwd"),
+                dir.as_os_str(),
+                OsStr::new("--"),
+                exe.as_os_str(),
+            ]
+        );
+
+        let gnome = build_terminal_command("gnome-terminal", dir, Some(exe)).unwrap();
+        assert_eq!(
+            args_vec(&gnome),
+            vec![
+                OsStr::new("--working-directory"),
+                dir.as_os_str(),
+                OsStr::new("--"),
+                exe.as_os_str(),
+            ]
+        );
+
+        let kitty = build_terminal_command("kitty", dir, Some(exe)).unwrap();
+        assert_eq!(
+            args_vec(&kitty),
+            vec![
+                OsStr::new("--directory"),
+                dir.as_os_str(),
+                OsStr::new("--"),
+                exe.as_os_str(),
+            ]
+        );
+
+        let foot = build_terminal_command("foot", dir, Some(exe)).unwrap();
+        assert_eq!(args_vec(&foot), vec![OsStr::new("--"), exe.as_os_str()]);
+
+        let xfce = build_terminal_command("xfce4-terminal", dir, Some(exe)).unwrap();
+        assert_eq!(
+            args_vec(&xfce),
+            vec![
+                OsStr::new("--working-directory"),
+                dir.as_os_str(),
+                OsStr::new("-x"),
+                exe.as_os_str(),
+            ]
+        );
+
+        let terminator = build_terminal_command("terminator", dir, Some(exe)).unwrap();
+        assert_eq!(
+            args_vec(&terminator),
+            vec![OsStr::new("-x"), exe.as_os_str()]
+        );
+
+        let alacritty = build_terminal_command("alacritty", dir, Some(exe)).unwrap();
+        assert_eq!(
+            args_vec(&alacritty),
+            vec![
+                OsStr::new("--working-directory"),
+                dir.as_os_str(),
+                OsStr::new("-e"),
+                exe.as_os_str(),
+            ]
+        );
+
+        let konsole = build_terminal_command("/usr/bin/konsole", dir, Some(exe)).unwrap();
+        assert_eq!(
+            args_vec(&konsole),
+            vec![
+                OsStr::new("--workdir"),
+                dir.as_os_str(),
+                OsStr::new("-e"),
+                exe.as_os_str(),
+            ]
+        );
+
+        for term in ["ghostty", "xterm"] {
+            let cmd = build_terminal_command(term, dir, Some(exe)).unwrap();
+            assert_eq!(args_vec(&cmd), vec![OsStr::new("-e"), exe.as_os_str()]);
+        }
+
+        let wt = build_terminal_command("wt", dir, Some(exe)).unwrap();
+        assert_eq!(
+            args_vec(&wt),
+            vec![OsStr::new("-d"), dir.as_os_str(), exe.as_os_str()]
+        );
+
+        let cmd_exe = build_terminal_command("cmd", dir, Some(exe)).unwrap();
+        assert_eq!(args_vec(&cmd_exe), vec![OsStr::new("/C"), exe.as_os_str()]);
+
+        let pwsh = build_terminal_command("pwsh", dir, Some(exe)).unwrap();
+        assert_eq!(
+            args_vec(&pwsh),
+            vec![
+                OsStr::new("-Command"),
+                OsStr::new("& '/tmp/workspace/run.sh'"),
+            ]
+        );
+
+        let custom_no_sep =
+            build_terminal_command("wezterm start --always-new-process", dir, Some(exe)).unwrap();
+        assert_eq!(
+            args_vec(&custom_no_sep),
+            vec![
+                OsStr::new("start"),
+                OsStr::new("--always-new-process"),
+                OsStr::new("--"),
+                exe.as_os_str(),
+            ]
+        );
+
+        let custom_with_sep = build_terminal_command("alacritty -e", dir, Some(exe)).unwrap();
+        assert_eq!(
+            args_vec(&custom_with_sep),
+            vec![OsStr::new("-e"), exe.as_os_str()]
+        );
+    }
+
+    #[tokio::test]
+    async fn execute_in_terminal_rejects_non_executable_and_surfaces_term_error() {
+        use std::ffi::OsString;
+
+        let dir = Path::new(".");
+        let dir_entry = FileInfo {
+            name: OsString::from("some_dir"),
+            is_dir: true,
+            is_symlink: false,
+            is_hidden: false,
+            is_executable: true,
+            size: None,
+            modified: None,
+            accessed: None,
+        };
+        let err = execute_in_terminal(&dir_entry, dir, None).unwrap_err();
+        assert!(err.contains("is not an executable file"));
+
+        let regular_file = FileInfo {
+            name: OsString::from("notes.txt"),
+            is_dir: false,
+            is_symlink: false,
+            is_hidden: false,
+            is_executable: false,
+            size: None,
+            modified: None,
+            accessed: None,
+        };
+        let err = execute_in_terminal(&regular_file, dir, None).unwrap_err();
+        assert!(err.contains("is not an executable file"));
+
+        let exe_file = FileInfo {
+            name: OsString::from("run.sh"),
+            is_dir: false,
+            is_symlink: false,
+            is_hidden: false,
+            is_executable: true,
+            size: None,
+            modified: None,
+            accessed: None,
+        };
+        let err = execute_in_terminal(
+            &exe_file,
+            dir,
+            Some("definitely_nonexistent_terminal_xyz_12345"),
+        )
+        .unwrap_err();
+        assert!(err.contains("Failed to open terminal"));
     }
 
     #[tokio::test]

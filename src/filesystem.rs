@@ -411,6 +411,17 @@ impl FileSystem {
         Ok(false)
     }
 
+    pub fn execute_in_terminal(&self) -> Result<bool, String> {
+        if let Some((_, file_info)) = &self.selected_dir_file {
+            launcher::execute_in_terminal(
+                file_info,
+                &self.current_dir,
+                self.preferred_term.as_deref(),
+            )?;
+        }
+        Ok(false)
+    }
+
     pub fn move_out_of_dir(&mut self, app_event_sender: Sender<AppEvent>) -> bool {
         let old_dir = self.current_dir.clone();
         self.record_current_selection();
